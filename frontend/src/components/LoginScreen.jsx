@@ -15,6 +15,7 @@ import BarVisualizer from './BarVisualizer';
 import {
   getTelegramAuthUrl,
   buildClientTelegramAuthUrl,
+  savePkceState,
   exchangeTelegramWidgetAuth,
   authenticateWithTelegramIdToken,
   devLogin,
@@ -296,37 +297,8 @@ export default function LoginScreen({ onLoginSuccess, onEnterDemo }) {
       const redirectUri = getDefaultRedirectUri();
       const data = preloadedAuthRef.current || (await getTelegramAuthUrl(redirectUri));
       if (data?.auth_url) {
-        if (typeof window !== 'undefined') {
-          if (data.code_verifier) {
-            sessionStorage.setItem('tg_code_verifier', data.code_verifier);
-            localStorage.setItem('tg_code_verifier', data.code_verifier);
-            localStorage.setItem('tg_code_verifier_time', Date.now().toString());
-          }
-          if (data.state) {
-            sessionStorage.setItem('tg_oauth_state', data.state);
-            localStorage.setItem('tg_oauth_state', data.state);
-          }
-        }
-        const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 768;
-        if (isDesktop) {
-          const width = 540;
-          const height = 660;
-          const left = window.screenLeft !== undefined ? window.screenLeft + (window.outerWidth - width) / 2 : 100;
-          const top = window.screenTop !== undefined ? window.screenTop + (window.outerHeight - height) / 2 : 100;
-          const popup = window.open(
-            data.auth_url,
-            'telegram_auth_popup',
-            `width=${width},height=${height},left=${left},top=${top},status=0,toolbar=0,location=1`
-          );
-          if (popup && !popup.closed) {
-            // Refresh preloaded PKCE state for any subsequent login attempts
-            buildClientTelegramAuthUrl(redirectUri)
-              .then((next) => {
-                preloadedAuthRef.current = next;
-              })
-              .catch(() => {});
-            return;
-          }
+        if (data.code_verifier) {
+          savePkceState(data.state, data.code_verifier);
         }
         window.location.href = data.auth_url;
       } else {

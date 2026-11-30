@@ -290,36 +290,48 @@ export const clearAuthSession = () => {
 if (typeof window !== 'undefined' && window.fetch) {
   const _origFetch = window.fetch.bind(window);
   window.fetch = async (input, init = {}) => {
+    const urlStr = typeof input === 'string' ? input : input?.url || '';
+    if (!urlStr.includes('/api')) {
+      return _origFetch(input, init);
+    }
+
+    let reqInit = init;
+    let tgInitData = null;
     try {
-      const urlStr = typeof input === 'string' ? input : input?.url || '';
-      if (urlStr.includes('/api')) {
-        const token = localStorage.getItem('tasker_auth_token');
-        const headers = new Headers(init.headers || (typeof input === 'object' && input.headers ? input.headers : {}));
-        if (token && !headers.has('Authorization')) {
-          headers.set('Authorization', `Bearer ${token}`);
-        }
-        const tgInitData = window.Telegram?.WebApp?.initData ||
-          (typeof window.location !== 'undefined' && window.location.hash.includes('tgWebAppData') ?
-            new URLSearchParams(window.location.hash.slice(1)).get('tgWebAppData') : null);
-        if (tgInitData && !headers.has('X-Telegram-Init-Data')) {
-          headers.set('X-Telegram-Init-Data', tgInitData);
-        }
-        const reqInit = { ...init, headers };
-        if (!reqInit.credentials) {
-          reqInit.credentials = 'include';
-        }
-        const res = await _origFetch(input, reqInit);
-        if (res.status === 401 && !urlStr.includes('/auth/')) {
-          console.warn('API returned 401 Unauthorized, clearing stale token');
-          clearAuthSession();
-          if (tgInitData) {
-            authenticateWithTelegramWebApp(tgInitData).catch(() => {});
-          }
-        }
-        return res;
+      const token = localStorage.getItem('tasker_auth_token');
+      const headers = new Headers(
+        init.headers || (typeof input === 'object' && input.headers ? input.headers : {})
+      );
+      if (token && !headers.has('Authorization')) {
+        headers.set('Authorization', `Bearer ${token}`);
       }
-    } catch (_) {}
-    return _origFetch(input, init);
+      tgInitData =
+        window.Telegram?.WebApp?.initData ||
+        (typeof window.location !== 'undefined' && window.location.hash.includes('tgWebAppData')
+          ? new URLSearchParams(window.location.hash.slice(1)).get('tgWebAppData')
+          : null);
+      if (tgInitData && !headers.has('X-Telegram-Init-Data')) {
+        headers.set('X-Telegram-Init-Data', tgInitData);
+      }
+      reqInit = { ...init, headers };
+      if (!reqInit.credentials) {
+        reqInit.credentials = 'include';
+      }
+    } catch (_) {
+      reqInit = init;
+    }
+
+    // Never swallow errors from _origFetch and retry implicitly:
+    // duplicating POST /api/auth/telegram/exchange would burn Telegram's single-use code.
+    const res = await _origFetch(input, reqInit);
+    if (res.status === 401 && !urlStr.includes('/auth/')) {
+      console.warn('API returned 401 Unauthorized, clearing stale token');
+      clearAuthSession();
+      if (tgInitData) {
+        authenticateWithTelegramWebApp(tgInitData).catch(() => {});
+      }
+    }
+    return res;
   };
 }
 
@@ -366,6 +378,82 @@ const toBase64Url = (bytes) => {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
 
+const PKCE_MAP_STORAGE_KEY = 'tg_pkce_verifiers';
+const PKCE_TTL_MS = 30 * 60 * 1000;
+
+export const savePkceState = (state, codeVerifier) => {
+  if (typeof window === 'undefined' || !codeVerifier) return;
+  try {
+    if (state) {
+      let map = {};
+      try {
+        map = JSON.parse(localStorage.getItem(PKCE_MAP_STORAGE_KEY) || '{}') || {};
+      } catch (_) {
+        map = {};
+      }
+      const now = Date.now();
+      for (const [k, v] of Object.entries(map)) {
+        if (!v || !v.ts || now - v.ts > PKCE_TTL_MS) {
+          delete map[k];
+        }
+      }
+      map[state] = { verifier: codeVerifier, ts: now };
+      const keys = Object.keys(map);
+      if (keys.length > 10) {
+        keys
+          .sort((a, b) => (map[a]?.ts || 0) - (map[b]?.ts || 0))
+          .slice(0, keys.length - 10)
+          .forEach((oldKey) => delete map[oldKey]);
+      }
+      localStorage.setItem(PKCE_MAP_STORAGE_KEY, JSON.stringify(map));
+      sessionStorage.setItem('tg_oauth_state', state);
+      localStorage.setItem('tg_oauth_state', state);
+    }
+    sessionStorage.setItem('tg_code_verifier', codeVerifier);
+    localStorage.setItem('tg_code_verifier', codeVerifier);
+    localStorage.setItem('tg_code_verifier_time', Date.now().toString());
+  } catch (_) {}
+};
+
+export const getPkceVerifier = (state) => {
+  if (typeof window === 'undefined') return null;
+  try {
+    if (state) {
+      const raw = localStorage.getItem(PKCE_MAP_STORAGE_KEY);
+      if (raw) {
+        const map = JSON.parse(raw);
+        if (map && map[state]?.verifier) {
+          return map[state].verifier;
+        }
+      }
+    }
+    return localStorage.getItem('tg_code_verifier') || sessionStorage.getItem('tg_code_verifier');
+  } catch (_) {
+    return null;
+  }
+};
+
+export const clearPkceState = (state) => {
+  if (typeof window === 'undefined') return;
+  try {
+    if (state) {
+      const raw = localStorage.getItem(PKCE_MAP_STORAGE_KEY);
+      if (raw) {
+        const map = JSON.parse(raw);
+        if (map && map[state]) {
+          delete map[state];
+          localStorage.setItem(PKCE_MAP_STORAGE_KEY, JSON.stringify(map));
+        }
+      }
+    }
+    sessionStorage.removeItem('tg_code_verifier');
+    sessionStorage.removeItem('tg_oauth_state');
+    localStorage.removeItem('tg_code_verifier');
+    localStorage.removeItem('tg_code_verifier_time');
+    localStorage.removeItem('tg_oauth_state');
+  } catch (_) {}
+};
+
 export const buildClientTelegramAuthUrl = async (redirectUri) => {
   const uri = (redirectUri || getDefaultRedirectUri()).trim().replace(/\/+$/, '');
   const verifierBytes = new Uint8Array(48);
@@ -382,14 +470,6 @@ export const buildClientTelegramAuthUrl = async (redirectUri) => {
   );
   const codeChallenge = toBase64Url(new Uint8Array(digest));
   const clientId = getTelegramClientId();
-
-  if (typeof window !== 'undefined') {
-    sessionStorage.setItem('tg_code_verifier', codeVerifier);
-    localStorage.setItem('tg_code_verifier', codeVerifier);
-    localStorage.setItem('tg_code_verifier_time', Date.now().toString());
-    sessionStorage.setItem('tg_oauth_state', state);
-    localStorage.setItem('tg_oauth_state', state);
-  }
 
   const params = new URLSearchParams({
     client_id: clientId,
@@ -499,19 +579,7 @@ export const getTelegramAuthUrl = async (redirectUri) => {
     });
     clearTimeout(timeoutId);
     if (res.ok) {
-      const data = await res.json();
-      if (typeof window !== 'undefined') {
-        if (data?.code_verifier) {
-          sessionStorage.setItem('tg_code_verifier', data.code_verifier);
-          localStorage.setItem('tg_code_verifier', data.code_verifier);
-          localStorage.setItem('tg_code_verifier_time', Date.now().toString());
-        }
-        if (data?.state) {
-          sessionStorage.setItem('tg_oauth_state', data.state);
-          localStorage.setItem('tg_oauth_state', data.state);
-        }
-      }
-      return data;
+      return await res.json();
     }
   } catch (_) {
     // Backend is in cold start — fall back to instant 0ms client-side RFC 7636 PKCE generation
@@ -530,11 +598,7 @@ export const exchangeTelegramAuthCode = async (
 ) => {
   const uri = (redirectUri || getDefaultRedirectUri()).trim().replace(/\/+$/, '');
   const url = `${API_BASE}/auth/telegram/exchange`;
-  let codeVerifier = explicitVerifier;
-  if (!codeVerifier && typeof window !== 'undefined') {
-    codeVerifier =
-      localStorage.getItem('tg_code_verifier') || sessionStorage.getItem('tg_code_verifier');
-  }
+  const codeVerifier = explicitVerifier || getPkceVerifier(state);
 
   // Gate single-use OAuth authorization code until /api/health confirms container is awake
   await waitForBackendReady({
@@ -549,11 +613,14 @@ export const exchangeTelegramAuthCode = async (
   let res;
   let lastNetErr = null;
   for (let attempt = 0; attempt < 3; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
     try {
       res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
+        signal: controller.signal,
         body: JSON.stringify({
           code,
           state,
@@ -561,10 +628,12 @@ export const exchangeTelegramAuthCode = async (
           code_verifier: codeVerifier || undefined,
         }),
       });
+      clearTimeout(timeoutId);
       if (res.status !== 502 && res.status !== 503 && res.status !== 504) {
         break;
       }
     } catch (netErr) {
+      clearTimeout(timeoutId);
       lastNetErr = netErr;
     }
     await new Promise((r) => setTimeout(r, 2500));
@@ -580,13 +649,7 @@ export const exchangeTelegramAuthCode = async (
     throw new Error(err.detail || `Ошибка авторизации через Telegram (HTTP ${res.status})`);
   }
   const data = await res.json();
-  if (typeof window !== 'undefined') {
-    sessionStorage.removeItem('tg_code_verifier');
-    sessionStorage.removeItem('tg_oauth_state');
-    localStorage.removeItem('tg_code_verifier');
-    localStorage.removeItem('tg_code_verifier_time');
-    localStorage.removeItem('tg_oauth_state');
-  }
+  clearPkceState(state);
   setAuthSession(data.access_token, data.user);
   return data;
 };

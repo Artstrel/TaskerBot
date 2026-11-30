@@ -2,6 +2,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -105,10 +106,28 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS configuration for WebApp
+def _build_cors_origins() -> list[str]:
+    origins = {
+        "https://artstrel.github.io",
+        "https://taskerbot-plp5.onrender.com",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+    }
+    for raw_url in (settings.WEBAPP_URL, settings.RENDER_BACKEND_URL):
+        if raw_url:
+            parts = urlsplit(raw_url)
+            if parts.scheme and parts.netloc:
+                origins.add(f"{parts.scheme}://{parts.netloc}")
+    return sorted(origins)
+
+
+# CORS configuration for WebApp (explicit allowlist + regex instead of wildcard with credentials)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_build_cors_origins(),
+    allow_origin_regex=r"^https://([a-z0-9-]+\.github\.io|[a-z0-9-]+\.onrender\.com)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

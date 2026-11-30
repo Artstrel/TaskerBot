@@ -405,6 +405,11 @@ export default function App() {
     window.history.replaceState({}, document.title, getAppHomeUrl());
   }, []);
 
+  const handleAuthCancel = useCallback(() => {
+    setIsCallbackRoute(false);
+    setAuthed(isAuthenticated());
+  }, []);
+
   const handleEnterDemo = useCallback(() => {
     setDemoMode(true);
     setAuthed(true);
@@ -685,10 +690,7 @@ export default function App() {
       <ErrorBoundary>
         <AuthCallback
           onLoginSuccess={handleLoginSuccess}
-          onCancel={() => {
-            setIsCallbackRoute(false);
-            setAuthed(isAuthenticated());
-          }}
+          onCancel={handleAuthCancel}
         />
       </ErrorBoundary>
     );

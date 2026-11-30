@@ -5,6 +5,7 @@ import Mascot from './Mascot';
 import {
   exchangeTelegramAuthCode,
   exchangeTelegramWidgetAuth,
+  getPkceVerifier,
   hapticFeedback,
   isAuthenticated,
   getDefaultRedirectUri,
@@ -15,16 +16,28 @@ export default function AuthCallback({ onLoginSuccess, onCancel }) {
   const [status, setStatus] = useState('processing'); // 'processing' | 'warming_up' | 'success' | 'error'
   const [errorMessage, setErrorMessage] = useState(null);
   const hasExecutedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const onLoginSuccessRef = useRef(onLoginSuccess);
+  const onCancelRef = useRef(onCancel);
+
+  onLoginSuccessRef.current = onLoginSuccess;
+  onCancelRef.current = onCancel;
 
   useEffect(() => {
-    let isMounted = true;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     const homeUrl = getAppHomeUrl();
 
     // If session is already established (e.g. from previous successful exchange or refresh), redirect immediately
     if (isAuthenticated()) {
       window.history.replaceState({}, document.title, homeUrl);
-      if (onLoginSuccess) {
-        onLoginSuccess();
+      if (onLoginSuccessRef.current) {
+        onLoginSuccessRef.current();
       } else {
         window.location.replace(homeUrl);
       }
@@ -38,7 +51,7 @@ export default function AuthCallback({ onLoginSuccess, onCancel }) {
       try {
         const searchParams = new URLSearchParams(window.location.search);
         let code = searchParams.get('code');
-        const state = searchParams.get('state');
+        let state = searchParams.get('state');
         const error = searchParams.get('error');
         const errorDescription = searchParams.get('error_description');
 
@@ -76,10 +89,13 @@ export default function AuthCallback({ onLoginSuccess, onCancel }) {
           };
         }
 
-        // 3. Check for code in hash if missing in search
+        // 3. Check for code/state in hash if missing in search
         if (!code && !widgetData && hash && hash.includes('code=')) {
           const hashParams = new URLSearchParams(hash.replace(/^#/, ''));
           code = hashParams.get('code');
+          if (!state) {
+            state = hashParams.get('state');
+          }
         }
 
         let result = null;
@@ -87,16 +103,14 @@ export default function AuthCallback({ onLoginSuccess, onCancel }) {
           result = await exchangeTelegramWidgetAuth(widgetData);
         } else if (code) {
           const redirectUri = getDefaultRedirectUri();
-          const savedVerifier = typeof window !== 'undefined'
-            ? (localStorage.getItem('tg_code_verifier') || sessionStorage.getItem('tg_code_verifier'))
-            : null;
+          const savedVerifier = getPkceVerifier(state);
           result = await exchangeTelegramAuthCode(
             code,
             state,
             redirectUri,
             savedVerifier,
             (nextStep) => {
-              if (!isMounted) return;
+              if (!mountedRef.current) return;
               if (nextStep === 'warming_up') {
                 setStatus('warming_up');
               } else if (nextStep === 'exchanging') {
@@ -107,11 +121,11 @@ export default function AuthCallback({ onLoginSuccess, onCancel }) {
         } else {
           // If neither widget data nor OAuth code is present
           window.history.replaceState({}, document.title, homeUrl);
-          if (onCancel) onCancel();
+          if (onCancelRef.current) onCancelRef.current();
           return;
         }
 
-        if (!isMounted) return;
+        if (!mountedRef.current) return;
 
         hapticFeedback('success');
         setStatus('success');
@@ -131,15 +145,15 @@ export default function AuthCallback({ onLoginSuccess, onCancel }) {
         }
 
         setTimeout(() => {
-          if (onLoginSuccess) {
-            onLoginSuccess(result.user);
+          if (onLoginSuccessRef.current) {
+            onLoginSuccessRef.current(result.user);
           } else {
             window.location.replace(homeUrl);
           }
         }, 400);
       } catch (err) {
         console.error('AuthCallback exchange error:', err);
-        if (!isMounted) return;
+        if (!mountedRef.current) return;
         hapticFeedback('error');
         setStatus('error');
         setErrorMessage(err.message || 'Не удалось завершить авторизацию через Telegram');
@@ -147,11 +161,7 @@ export default function AuthCallback({ onLoginSuccess, onCancel }) {
     };
 
     performExchange();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [onLoginSuccess, onCancel]);
+  }, []);
 
   return (
     <div className="login-screen-wrapper">
